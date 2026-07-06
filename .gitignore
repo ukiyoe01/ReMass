@@ -1,0 +1,6 @@
+# Build output
+dist/
+*.dll
+
+# macOS
+.DS_Store
