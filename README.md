@@ -52,13 +52,9 @@ message when the input can't be applied (e.g. non-numeric text).
 
 ReMass writes the override as a PartId record:
 
-- `owner`: `AbsoluteMassMod`
+- `owner`: `ReMass`
 - `key`: `mass`
 - `type`: `double`
-
-The `owner` is deliberately `AbsoluteMassMod` (this mod's former name). It is the
-storage key for every mass override ever saved, so it stays fixed even though the mod
-is now called ReMass — renaming it would orphan existing saved masses.
 
 Records live in PartId's own file, `Mods/PartId/pid-records.tsv`. ReMass and PartId
 never modify your blueprint or save files.

@@ -30,7 +30,7 @@ mkdir -p "$ROOT/dist"
   -r:"$MANAGED/UnityEngine.UI.dll" \
   -r:"$MANAGED/UnityEngine.UIModule.dll" \
   "$ROOT/Main.cs" \
-  "$ROOT/AbsoluteMassWindow.cs" \
+  "$ROOT/ReMassWindow.cs" \
   "$ROOT/PartIdBridge.cs" \
   "$ROOT/MassPanelTouchBlocker.cs"
 

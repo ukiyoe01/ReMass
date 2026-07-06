@@ -14,29 +14,20 @@ using UnityEngine.UI;
 
 namespace ReMass
 {
-    public class AbsoluteMassWindow : MonoBehaviour
+    public class ReMassWindow : MonoBehaviour
     {
         const BindingFlags AllMembers = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
 
-        static AbsoluteMassWindow instance;
+        static ReMassWindow instance;
 
         static float blockInputUntil;
 
         static readonly Color CardColor = new Color(0.08f, 0.08f, 0.08f, 0.94f);
         static readonly Color HeaderColor = new Color(0.15f, 0.15f, 0.15f, 0.98f);
         static readonly Color ButtonColor = new Color(0.20f, 0.22f, 0.25f, 0.98f);
-        // Data key from the original blueprint format — kept as-is so we can still recognise and
-        // clean up leftover fields in old saves. Not user-visible; do NOT rename with the mod.
-        const string LegacySavedMassKey = "__AbsoluteMassMod_mass";
-        const string BlueprintAddressKey = "pid";
-        const string LegacyBlueprintAddressKey = "amm_id";
-        const string BadBlueprintAddressKey = "pid_id";
-        const string BlueprintAddressPrefix = "pid_";
-        const string LegacyBlueprintAddressPrefix = "amm_";
-        // The "owner" tag stored in every mass record (PartId pid-records.tsv). It's the key that
-        // links saved masses to this mod. Renaming it would orphan every mass the user already
-        // set, so it stays "AbsoluteMassMod" forever even though the mod is now called ReMass.
-        const string MassRecordOwner = "AbsoluteMassMod";
+        // The "owner" tag stored in every mass record (PartId pid-records.tsv). It links saved
+        // masses to this mod. Keep it stable once released, or existing mass records orphan.
+        const string MassRecordOwner = "ReMass";
         const string MassRecordKey = "mass";
 
         bool visible = true;
@@ -61,16 +52,6 @@ namespace ReMass
         InputField massField;
         static readonly Hashtable editedMassByPartId = new Hashtable();
         static readonly Hashtable restoredMassByPartId = new Hashtable();
-        static readonly Hashtable sidecarMassByKey = new Hashtable();
-        static readonly Hashtable sidecarAddressByPartKey = new Hashtable();
-        static readonly Hashtable sidecarPartKeyByAddress = new Hashtable();
-        static readonly Hashtable legacyMassByPartKey = new Hashtable();
-        static readonly Hashtable blueprintAddressByPartKey = new Hashtable();
-        static readonly Hashtable blueprintAddressByPartIndex = new Hashtable();
-        static readonly Hashtable blueprintPartKeyByPartIndex = new Hashtable();
-        static bool sidecarLoaded;
-        static string blueprintAddressPath;
-        static DateTime blueprintAddressWriteTimeUtc;
         float nextBlueprintAddressScan;
 
         public static bool ShouldBlockGameInput
@@ -92,9 +73,9 @@ namespace ReMass
             if (instance != null)
                 return;
 
-            var host = new GameObject("AbsoluteMassMod_Window");
+            var host = new GameObject("ReMass_Window");
             DontDestroyOnLoad(host);
-            instance = host.AddComponent<AbsoluteMassWindow>();
+            instance = host.AddComponent<ReMassWindow>();
         }
 
         public static void ScheduleRestoreBurst(string reason)
@@ -208,7 +189,7 @@ namespace ReMass
         {
             EnsureEventSystem();
 
-            uiRoot = new GameObject("AbsoluteMassMod_CardCanvas", typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
+            uiRoot = new GameObject("ReMass_CardCanvas", typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
             uiRoot.transform.SetParent(transform, false);
 
             var canvas = uiRoot.GetComponent<Canvas>();
@@ -410,7 +391,7 @@ namespace ReMass
             if (UnityEngine.Object.FindObjectOfType<EventSystem>() != null)
                 return;
 
-            var eventSystem = new GameObject("AbsoluteMassMod_EventSystem", typeof(EventSystem), typeof(StandaloneInputModule));
+            var eventSystem = new GameObject("ReMass_EventSystem", typeof(EventSystem), typeof(StandaloneInputModule));
             DontDestroyOnLoad(eventSystem);
         }
 
@@ -517,7 +498,7 @@ namespace ReMass
         public class CardDragHandle : MonoBehaviour, IBeginDragHandler, IDragHandler, IPointerDownHandler
         {
             public RectTransform card;
-            public AbsoluteMassWindow owner;
+            public ReMassWindow owner;
             Vector2 offset;
 
             public void OnPointerDown(PointerEventData eventData)
@@ -1211,123 +1192,7 @@ namespace ReMass
         static bool TryReadSidecarMass(object part, out double mass)
         {
             mass = 0d;
-
-            if (PartIdBridge.TryGetDouble(part, MassRecordOwner, MassRecordKey, out mass))
-                return true;
-
-            LoadSidecar();
-
-            if (!TryGetBlueprintAddressForPart(part, out string address, out string partKey))
-                return false;
-
-            object value = sidecarMassByKey[address];
-            if (value is double saved)
-            {
-                mass = saved;
-                PartIdBridge.SetDouble(address, MassRecordOwner, MassRecordKey, mass);
-                return true;
-            }
-
-            object legacy = legacyMassByPartKey[partKey];
-            if (legacy is double legacyMass)
-            {
-                sidecarMassByKey[address] = legacyMass;
-                sidecarPartKeyByAddress[address] = partKey;
-                sidecarAddressByPartKey[partKey] = address;
-                SaveSidecar();
-                mass = legacyMass;
-                PartIdBridge.SetDouble(address, MassRecordOwner, MassRecordKey, mass);
-                return true;
-            }
-
-            return false;
-        }
-
-        static void LoadSidecar()
-        {
-            if (sidecarLoaded)
-                return;
-
-            sidecarLoaded = true;
-            sidecarMassByKey.Clear();
-            sidecarAddressByPartKey.Clear();
-            sidecarPartKeyByAddress.Clear();
-            legacyMassByPartKey.Clear();
-
-            string path = GetSidecarPath();
-            if (!File.Exists(path))
-                return;
-
-            try
-            {
-                foreach (string line in File.ReadAllLines(path))
-                {
-                    if (string.IsNullOrWhiteSpace(line))
-                        continue;
-
-                    string[] parts = line.Split('\t');
-                    if (parts.Length >= 3)
-                    {
-                        string address = NormalizeBlueprintAddress(parts[0]);
-                        string partKey = Encoding.UTF8.GetString(Convert.FromBase64String(parts[1]));
-                        if (string.IsNullOrEmpty(address) ||
-                            !double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double savedMass))
-                            continue;
-
-                        sidecarMassByKey[address] = savedMass;
-                        sidecarPartKeyByAddress[address] = partKey;
-                        sidecarAddressByPartKey[partKey] = address;
-                        continue;
-                    }
-
-                    if (parts.Length != 2)
-                        continue;
-
-                    string key = Encoding.UTF8.GetString(Convert.FromBase64String(parts[0]));
-                    if (double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double mass))
-                        legacyMassByPartKey[key] = mass;
-                }
-            }
-            catch (Exception ex)
-            {
-                Debug.Log("[ReMass] Load sidecar failed: " + ex);
-            }
-        }
-
-        static bool SaveSidecar()
-        {
-            string path = GetSidecarPath();
-
-            try
-            {
-                string directory = Path.GetDirectoryName(path);
-                if (!string.IsNullOrEmpty(directory))
-                    Directory.CreateDirectory(directory);
-
-                using (var writer = new StreamWriter(path, false, Encoding.UTF8))
-                {
-                    foreach (DictionaryEntry entry in sidecarMassByKey)
-                    {
-                        if (!(entry.Key is string address) || !(entry.Value is double mass))
-                            continue;
-
-                        string partKey = sidecarPartKeyByAddress[address] as string ?? "";
-                        writer.Write(address);
-                        writer.Write('\t');
-                        writer.Write(Convert.ToBase64String(Encoding.UTF8.GetBytes(partKey)));
-                        writer.Write('\t');
-                        writer.WriteLine(mass.ToString("R", CultureInfo.InvariantCulture));
-                    }
-                }
-
-                Debug.Log("[ReMass] Wrote sidecar mass file: " + path);
-                return true;
-            }
-            catch (Exception ex)
-            {
-                Debug.Log("[ReMass] Save sidecar failed: " + ex);
-                return false;
-            }
+            return PartIdBridge.TryGetDouble(part, MassRecordOwner, MassRecordKey, out mass);
         }
 
         static string GetSidecarPath()
@@ -1357,234 +1222,6 @@ namespace ReMass
             }
         }
 
-        static bool TryGetBlueprintAddressForPart(object part, out string address, out string partKey)
-        {
-            address = null;
-            partKey = null;
-
-            // Ask PartId for the deterministic pid (an O(1) cache lookup) and stop there. The old
-            // fallback below walked the build grid to find this part's index (O(N)) once per part,
-            // which during a full restore was O(N²) and froze large craft for many seconds. If
-            // PartId can't resolve it from its cache, we just skip this part on this pass.
-            if (PartIdBridge.TryGetPidForPart(part, out address, out partKey))
-                return true;
-
-            TryBuildPartKey(part, out partKey);
-            return false;
-        }
-
-        static bool TryGetOnlyBlueprintAddress(out string address, out string partKey)
-        {
-            address = null;
-            partKey = null;
-
-            if (blueprintAddressByPartIndex.Count != 1)
-                return false;
-
-            foreach (DictionaryEntry entry in blueprintAddressByPartIndex)
-            {
-                address = entry.Value as string;
-                partKey = blueprintPartKeyByPartIndex[entry.Key] as string ?? "index:" + Convert.ToString(entry.Key, CultureInfo.InvariantCulture);
-                return !string.IsNullOrEmpty(address);
-            }
-
-            return false;
-        }
-
-        static void EnsureBlueprintAddresses(bool force)
-        {
-            PartIdBridge.EnsureBlueprintPids(force);
-        }
-
-        static bool EnsureBlueprintFileAddresses(string path, bool updateRuntimeCache, bool force)
-        {
-            DateTime writeTime;
-            try
-            {
-                writeTime = File.GetLastWriteTimeUtc(path);
-            }
-            catch
-            {
-                return false;
-            }
-
-            if (updateRuntimeCache && !force && path == blueprintAddressPath && writeTime == blueprintAddressWriteTimeUtc && blueprintAddressByPartKey.Count > 0)
-                return true;
-
-            string text;
-            try
-            {
-                text = File.ReadAllText(path);
-            }
-            catch (Exception ex)
-            {
-                Debug.Log("[ReMass] Read blueprint failed: " + ex);
-                return false;
-            }
-
-            List<BlueprintPartRecord> records = ParseBlueprintParts(text);
-            if (records.Count == 0)
-            {
-                if (force)
-                    Debug.Log("[ReMass] Blueprint parsed with 0 parts: " + path);
-                return false;
-            }
-
-            bool changed = false;
-            bool sidecarChanged = false;
-            var replacements = new List<BlueprintReplacement>();
-            var usedAddresses = new Hashtable();
-
-            if (updateRuntimeCache)
-            {
-                blueprintAddressByPartKey.Clear();
-                blueprintAddressByPartIndex.Clear();
-                blueprintPartKeyByPartIndex.Clear();
-            }
-
-            foreach (BlueprintPartRecord record in records)
-            {
-                if (string.IsNullOrEmpty(record.PartKey))
-                    continue;
-
-                string address = NormalizeBlueprintAddress(record.Address);
-                bool needsRewrite = record.NeedsAddressRewrite;
-
-                if (string.IsNullOrEmpty(address))
-                {
-                    address = NormalizeBlueprintAddress(sidecarAddressByPartKey[record.PartKey] as string);
-                    if (string.IsNullOrEmpty(address))
-                        address = NewBlueprintAddress();
-
-                    needsRewrite = true;
-                }
-
-                if (usedAddresses[address] != null)
-                {
-                    address = NewBlueprintAddress();
-                    needsRewrite = true;
-                }
-
-                usedAddresses[address] = true;
-
-                string cleanedJson = CleanLegacyMassVariable(record.Json);
-                string updatedJson = needsRewrite ? AddOrReplaceBlueprintAddress(cleanedJson, address) : cleanedJson;
-                if (updatedJson != record.Json)
-                {
-                    replacements.Add(new BlueprintReplacement(record.Start, record.Length, updatedJson));
-                    changed = true;
-                }
-
-                if (updateRuntimeCache)
-                {
-                    blueprintAddressByPartKey[record.PartKey] = address;
-                    blueprintAddressByPartIndex[record.Index] = address;
-                    blueprintPartKeyByPartIndex[record.Index] = record.PartKey;
-                }
-
-                sidecarAddressByPartKey[record.PartKey] = address;
-                sidecarPartKeyByAddress[address] = record.PartKey;
-
-                object legacyMass = legacyMassByPartKey[record.PartKey];
-                if (legacyMass is double migratedMass && sidecarMassByKey[address] == null)
-                {
-                    sidecarMassByKey[address] = migratedMass;
-                    sidecarChanged = true;
-                }
-            }
-
-            if (changed && replacements.Count > 0)
-            {
-                replacements.Sort((a, b) => b.Start.CompareTo(a.Start));
-                var builder = new StringBuilder(text);
-                foreach (BlueprintReplacement replacement in replacements)
-                {
-                    builder.Remove(replacement.Start, replacement.Length);
-                    builder.Insert(replacement.Start, replacement.Text);
-                }
-
-                try
-                {
-                    File.WriteAllText(path, builder.ToString());
-                    writeTime = File.GetLastWriteTimeUtc(path);
-                    Debug.Log("[ReMass] Wrote blueprint pid codes: " + path);
-                }
-                catch (Exception ex)
-                {
-                    Debug.Log("[ReMass] Write blueprint pid codes failed: " + ex);
-                    return false;
-                }
-            }
-
-            if (sidecarChanged)
-                SaveSidecar();
-
-            if (updateRuntimeCache)
-            {
-                blueprintAddressPath = path;
-                blueprintAddressWriteTimeUtc = writeTime;
-            }
-
-            return true;
-        }
-
-        static void EnsureSavedBlueprintAddresses()
-        {
-            string appRoot = GetGameAppRootPath();
-            if (string.IsNullOrEmpty(appRoot))
-                return;
-
-            string blueprintsRoot = Path.Combine(appRoot, "Saving", "Blueprints");
-            if (!Directory.Exists(blueprintsRoot))
-                return;
-
-            try
-            {
-                foreach (string blueprintPath in Directory.GetFiles(blueprintsRoot, "Blueprint.txt", SearchOption.AllDirectories))
-                    EnsureBlueprintFileAddresses(blueprintPath, false, false);
-            }
-            catch (Exception ex)
-            {
-                Debug.Log("[ReMass] Scan saved blueprints failed: " + ex);
-            }
-        }
-
-        static string FindCurrentBlueprintPath()
-        {
-            string appRoot = GetGameAppRootPath();
-            if (string.IsNullOrEmpty(appRoot))
-                return null;
-
-            string worlds = Path.Combine(appRoot, "Saving", "Worlds");
-            if (!Directory.Exists(worlds))
-                return null;
-
-            string best = null;
-            DateTime bestTime = DateTime.MinValue;
-
-            try
-            {
-                foreach (string world in Directory.GetDirectories(worlds))
-                {
-                    string candidate = Path.Combine(world, "BlueprintPersistent", "Blueprint.txt");
-                    if (!File.Exists(candidate))
-                        continue;
-
-                    DateTime time = File.GetLastWriteTimeUtc(candidate);
-                    if (time > bestTime)
-                    {
-                        bestTime = time;
-                        best = candidate;
-                    }
-                }
-            }
-            catch
-            {
-            }
-
-            return best;
-        }
-
         static string GetGameAppRootPath()
         {
             try
@@ -1609,273 +1246,6 @@ namespace ReMass
             {
                 return null;
             }
-        }
-
-        static List<BlueprintPartRecord> ParseBlueprintParts(string text)
-        {
-            var records = new List<BlueprintPartRecord>();
-            int partsName = text.IndexOf("\"parts\"", StringComparison.Ordinal);
-            if (partsName < 0)
-                return records;
-
-            int arrayStart = text.IndexOf('[', partsName);
-            if (arrayStart < 0)
-                return records;
-
-            int arrayEnd = FindMatching(text, arrayStart, '[', ']');
-            if (arrayEnd < 0)
-                return records;
-
-            int index = arrayStart + 1;
-            while (index < arrayEnd)
-            {
-                int objectStart = text.IndexOf('{', index);
-                if (objectStart < 0 || objectStart >= arrayEnd)
-                    break;
-
-                int objectEnd = FindMatching(text, objectStart, '{', '}');
-                if (objectEnd < 0 || objectEnd > arrayEnd)
-                    break;
-
-                string json = text.Substring(objectStart, objectEnd - objectStart + 1);
-                if (TryParseBlueprintPart(json, out BlueprintPartRecord record))
-                {
-                    record.Index = records.Count;
-                    record.Start = objectStart;
-                    record.Length = objectEnd - objectStart + 1;
-                    record.Json = json;
-                    records.Add(record);
-                }
-
-                index = objectEnd + 1;
-            }
-
-            return records;
-        }
-
-        static bool TryParseBlueprintPart(string json, out BlueprintPartRecord record)
-        {
-            record = new BlueprintPartRecord();
-
-            Match nameMatch = Regex.Match(json, "\"n\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
-            Match positionMatch = Regex.Match(json, "\"p\"\\s*:\\s*\\{(?<body>.*?)\\}", RegexOptions.Singleline);
-            if (!nameMatch.Success || !positionMatch.Success)
-                return false;
-
-            string name = UnescapeJsonString(nameMatch.Groups[1].Value);
-            string positionBody = positionMatch.Groups["body"].Value;
-            if (!TryReadJsonNumber(positionBody, "x", out float x) || !TryReadJsonNumber(positionBody, "y", out float y))
-                return false;
-
-            MatchCollection addressMatches = Regex.Matches(json, "\"" + BlueprintAddressKey + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
-            Match addressMatch = addressMatches.Count > 0 ? addressMatches[0] : Match.Empty;
-            Match legacyAddressMatch = Regex.Match(json, "\"" + LegacyBlueprintAddressKey + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
-            Match badAddressMatch = Regex.Match(json, "\"" + BadBlueprintAddressKey + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
-            record.Name = name;
-            record.Position = new Vector2(x, y);
-            record.PartKey = BuildPartKey(name, record.Position);
-            record.Address = addressMatch.Success
-                ? UnescapeJsonString(addressMatch.Groups[1].Value)
-                : legacyAddressMatch.Success
-                    ? UnescapeJsonString(legacyAddressMatch.Groups[1].Value)
-                    : badAddressMatch.Success ? UnescapeJsonString(badAddressMatch.Groups[1].Value) : "";
-            record.NeedsAddressRewrite = addressMatches.Count != 1 || legacyAddressMatch.Success || badAddressMatch.Success || record.Address.StartsWith(LegacyBlueprintAddressPrefix, StringComparison.Ordinal);
-            return true;
-        }
-
-        static int FindMatching(string text, int start, char open, char close)
-        {
-            bool inString = false;
-            bool escaped = false;
-            int depth = 0;
-
-            for (int i = start; i < text.Length; i++)
-            {
-                char c = text[i];
-                if (inString)
-                {
-                    if (escaped)
-                    {
-                        escaped = false;
-                    }
-                    else if (c == '\\')
-                    {
-                        escaped = true;
-                    }
-                    else if (c == '"')
-                    {
-                        inString = false;
-                    }
-                    continue;
-                }
-
-                if (c == '"')
-                {
-                    inString = true;
-                    continue;
-                }
-
-                if (c == open)
-                    depth++;
-                else if (c == close)
-                {
-                    depth--;
-                    if (depth == 0)
-                        return i;
-                }
-            }
-
-            return -1;
-        }
-
-        static string AddOrReplaceBlueprintAddress(string json, string address)
-        {
-            json = CleanBlueprintAddressFields(json);
-            string escapedAddress = EscapeJsonString(address);
-            int close = json.LastIndexOf('}');
-            if (close < 0)
-                return json;
-
-            string prefix = json.Substring(0, close).TrimEnd();
-            return prefix + ",\n      \"" + BlueprintAddressKey + "\": \"" + escapedAddress + "\"\n    }";
-        }
-
-        static string CleanLegacyMassVariable(string json)
-        {
-            return Regex.Replace(
-                json,
-                "\\s*,?\\s*\"" + LegacySavedMassKey + "\"\\s*:\\s*(?:\"(?:\\\\.|[^\"\\\\])*\"|[-+0-9.Ee]+)",
-                "",
-                RegexOptions.Singleline);
-        }
-
-        static string CleanLegacyBlueprintAddress(string json)
-        {
-            json = Regex.Replace(
-                json,
-                "\\s*,?\\s*\"" + LegacyBlueprintAddressKey + "\"\\s*:\\s*\"(?:\\\\.|[^\"\\\\])*\"",
-                "",
-                RegexOptions.Singleline);
-
-            return Regex.Replace(
-                json,
-                "\\s*,?\\s*\"" + BadBlueprintAddressKey + "\"\\s*:\\s*\"(?:\\\\.|[^\"\\\\])*\"",
-                "",
-                RegexOptions.Singleline);
-        }
-
-        static string CleanBlueprintAddressFields(string json)
-        {
-            json = Regex.Replace(
-                json,
-                "\\s*,?\\s*\"" + BlueprintAddressKey + "\"\\s*:\\s*\"(?:\\\\.|[^\"\\\\])*\"",
-                "",
-                RegexOptions.Singleline);
-
-            return CleanLegacyBlueprintAddress(json);
-        }
-
-        static bool TryReadJsonNumber(string json, string name, out float value)
-        {
-            value = 0f;
-            Match match = Regex.Match(json, "\"" + name + "\"\\s*:\\s*(\"?)([-+0-9.Ee]+)\\1");
-            return match.Success && float.TryParse(match.Groups[2].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
-        }
-
-        static string NewBlueprintAddress()
-        {
-            return BlueprintAddressPrefix + Guid.NewGuid().ToString("N");
-        }
-
-        static string NormalizeBlueprintAddress(string address)
-        {
-            if (string.IsNullOrEmpty(address))
-                return address;
-
-            return address.StartsWith(LegacyBlueprintAddressPrefix, StringComparison.Ordinal)
-                ? BlueprintAddressPrefix + address.Substring(LegacyBlueprintAddressPrefix.Length)
-                : address;
-        }
-
-        static string BuildSidecarKey(object part)
-        {
-            if (!IsUsablePart(part))
-                return null;
-
-            if (!TryGetPartName(part, out string name) || !TryGetPartPosition(part, out Vector2 position))
-                return null;
-
-            return name + "|" + RoundKey(position.x) + "|" + RoundKey(position.y);
-        }
-
-        static bool TryBuildPartKey(object part, out string key)
-        {
-            key = null;
-            if (!TryGetPartName(part, out string name) || !TryGetPartPosition(part, out Vector2 position))
-                return false;
-
-            key = BuildPartKey(name, position);
-            return true;
-        }
-
-        static string BuildPartKey(string name, Vector2 position)
-        {
-            return name + "|" + RoundKey(position.x) + "|" + RoundKey(position.y);
-        }
-
-        static string EscapeJsonString(string value)
-        {
-            return value.Replace("\\", "\\\\").Replace("\"", "\\\"");
-        }
-
-        static string UnescapeJsonString(string value)
-        {
-            return value.Replace("\\\"", "\"").Replace("\\\\", "\\");
-        }
-
-        class BlueprintPartRecord
-        {
-            public int Index;
-            public int Start;
-            public int Length;
-            public string Json;
-            public string Name;
-            public Vector2 Position;
-            public string PartKey;
-            public string Address;
-            public bool NeedsAddressRewrite;
-        }
-
-        class BlueprintReplacement
-        {
-            public readonly int Start;
-            public readonly int Length;
-            public readonly string Text;
-
-            public BlueprintReplacement(int start, int length, string text)
-            {
-                Start = start;
-                Length = length;
-                Text = text;
-            }
-        }
-
-        static bool TryParseSidecarKey(string key, out string name, out Vector2 position)
-        {
-            name = "";
-            position = Vector2.zero;
-
-            string[] pieces = key.Split('|');
-            if (pieces.Length != 3)
-                return false;
-
-            if (!float.TryParse(pieces[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float x) ||
-                !float.TryParse(pieces[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float y))
-                return false;
-
-            name = pieces[0];
-            position = new Vector2(x, y);
-            return !string.IsNullOrEmpty(name);
         }
 
         static bool TryGetPartName(object part, out string name)

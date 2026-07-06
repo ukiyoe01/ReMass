@@ -10,10 +10,7 @@
 - Collapsible header card (`–` / `+` button, or `F9`); the window never disappears.
 - Draggable header; click-through to the game is blocked with an
   `SFS.Input.I_Touchable` shim (works on Apple Silicon, where Harmony patching fails).
-- Overrides are persisted through PartId as owner `AbsoluteMassMod`, key `mass`,
-  type `double`, and restored when the craft is reopened.
+- Overrides are persisted through PartId as owner `ReMass`, key `mass`, type
+  `double`, and restored when the craft is reopened.
 
 Requires PartId: https://github.com/ukiyoe01/PartId
-
-Storage owner key: `AbsoluteMassMod` (kept fixed for backward compatibility with
-previously saved mass overrides).

@@ -19,8 +19,8 @@ namespace ReMass
         public override void Load()
         {
             AppDomain.CurrentDomain.AssemblyResolve += ResolveDependency;
-            Debug.Log("[ReMass] Loaded. Mass editor window is in the build scene (top-right).");
-            AbsoluteMassWindow.Ensure();
+            Debug.Log("[ReMass] " + ModVersion + " loaded. Mass editor window is in the build scene (top-right).");
+            ReMassWindow.Ensure();
         }
 
         static Assembly ResolveDependency(object sender, ResolveEventArgs args)
