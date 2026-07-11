@@ -9,6 +9,15 @@ namespace ReMass
     {
         static Assembly coreAssembly;
         static Type apiType;
+        static bool warnedMissing;
+
+        // Cheap check for whether PartId is loadable, for UI that needs to warn when it isn't.
+        // Reuses LoadApi's caching: once PartId is found this returns instantly; while it is
+        // missing it re-checks (no logging spam, thanks to the warnedMissing guard).
+        public static bool IsAvailable()
+        {
+            return LoadApi();
+        }
 
         public static bool Ensure()
         {
@@ -152,7 +161,11 @@ namespace ReMass
             string path = GetCoreDllPath();
             if (string.IsNullOrEmpty(path) || !File.Exists(path))
             {
-                Debug.Log("[ReMass] PartId.dll not found. Expected dependency at Mods/PartId/PartId.dll.");
+                if (!warnedMissing)
+                {
+                    warnedMissing = true;
+                    Debug.Log("[ReMass] PartId.dll not found. Expected dependency at Mods/PartId/PartId.dll.");
+                }
                 return false;
             }
 

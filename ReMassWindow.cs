@@ -49,10 +49,13 @@ namespace ReMass
         Text targetText;
         Text statusText;
         Text collapseButtonText;
+        Text alertText;
         InputField massField;
         static readonly Hashtable editedMassByPartId = new Hashtable();
         static readonly Hashtable restoredMassByPartId = new Hashtable();
         float nextBlueprintAddressScan;
+        bool partIdMissing;
+        float nextPartIdCheck;
 
         public static bool ShouldBlockGameInput
         {
@@ -87,7 +90,7 @@ namespace ReMass
         void Awake()
         {
             PartIdBridge.Ensure();
-            EnsureRecordFileExists();
+            partIdMissing = !PartIdBridge.IsAvailable();
             BuildCardUi();
             RefreshUiText();
             ScheduleForcedRestore("mod loaded");
@@ -132,6 +135,11 @@ namespace ReMass
                 ToggleCollapse();
 
             UpdateTargetFromGameSelection();
+            if (Time.realtimeSinceStartup >= nextPartIdCheck)
+            {
+                nextPartIdCheck = Time.realtimeSinceStartup + 2f;
+                partIdMissing = !PartIdBridge.IsAvailable();
+            }
             if (Time.realtimeSinceStartup >= nextBlueprintAddressScan)
             {
                 nextBlueprintAddressScan = Time.realtimeSinceStartup + 2f;
@@ -284,6 +292,16 @@ namespace ReMass
             statusText = CreateText("Status", bodyRect, "", 12, TextAnchor.MiddleLeft);
             Place(statusText.rectTransform, Pad, 86f, innerW, 18f);
 
+            // Overlay shown ONLY when PartId is missing. ReMass stores every mass through PartId,
+            // so without it the mass controls do nothing — we hide them and show this notice
+            // instead. Covers the whole body; toggled by UpdatePartIdAlert().
+            alertText = CreateText("PartIdAlert", bodyRect, "", 18, TextAnchor.MiddleCenter);
+            alertText.supportRichText = true;
+            alertText.horizontalOverflow = HorizontalWrapMode.Wrap;
+            alertText.color = new Color(1f, 0.52f, 0.42f, 1f);
+            FillParent(alertText.rectTransform, Pad, 8f, ExpandedHeight - HeaderHeight - 16f, Pad);
+            alertText.gameObject.SetActive(false);
+
             ApplyCollapsedState();
         }
 
@@ -323,6 +341,10 @@ namespace ReMass
         void RefreshUiText()
         {
             if (targetText == null)
+                return;
+
+            UpdatePartIdAlert();
+            if (partIdMissing)
                 return;
 
             if (!IsUsablePart(selectedPart))
@@ -366,6 +388,37 @@ namespace ReMass
                 statusText.text = status;
                 statusText.color = new Color(1f, 0.7f, 0.35f, 0.95f);
             }
+        }
+
+        // Shows the "PartId required" notice and hides the mass controls whenever PartId is not
+        // installed (ReMass persists every mass through PartId, so the controls do nothing without
+        // it); restores the normal controls once PartId is present again.
+        void UpdatePartIdAlert()
+        {
+            bool missing = partIdMissing;
+
+            if (alertText != null)
+            {
+                if (alertText.gameObject.activeSelf != missing)
+                    alertText.gameObject.SetActive(missing);
+                if (missing)
+                    alertText.text = "<size=20><b>PartId required</b></size>\n<color=#c9c9c9>Install PartId to save mass</color>";
+            }
+
+            SetActiveSafe(targetText, !missing);
+            SetActiveSafe(statusText, !missing);
+            SetActiveSafe(massField != null ? massField.gameObject : null, !missing);
+        }
+
+        static void SetActiveSafe(Graphic graphic, bool active)
+        {
+            SetActiveSafe(graphic != null ? graphic.gameObject : null, active);
+        }
+
+        static void SetActiveSafe(GameObject go, bool active)
+        {
+            if (go != null && go.activeSelf != active)
+                go.SetActive(active);
         }
 
         bool PointerOverCard()
@@ -563,7 +616,7 @@ namespace ReMass
                 RefreshMass(targetPart);
                 SaveBuildPersistent();
                 PartIdBridge.EnsureBlueprintPids(true);
-                WriteSidecarMass(targetPart, value);
+                WriteMassRecord(targetPart, value);
                 status = "";
             }
             else
@@ -753,7 +806,7 @@ namespace ReMass
                 if (!IsUsablePart(part))
                     continue;
 
-                if (!TryReadSidecarMass(part, out double savedMass))
+                if (!TryReadMassRecord(part, out double savedMass))
                     continue;
 
                 if (double.IsNaN(savedMass) || double.IsInfinity(savedMass))
@@ -788,7 +841,7 @@ namespace ReMass
                         if (firstTime || needsRestore)
                         {
                             string verified = TryReadMass(part, out double verifiedMass, out _) ? ", verified " + Format(verifiedMass) : "";
-                            Debug.Log("[ReMass] Restored saved sidecar mass " + Format(savedMass) + " via " + target + verified);
+                            Debug.Log("[ReMass] Restored saved mass " + Format(savedMass) + " via " + target + verified);
                         }
                     }
                 }
@@ -880,100 +933,6 @@ namespace ReMass
             }
 
             return list.Cast<object>().ToArray();
-        }
-
-        static bool TryGetRuntimePartIndex(object part, out int index)
-        {
-            index = -1;
-            if (!IsUsablePart(part))
-                return false;
-
-            Type buildGridType = FindType("SFS.Builds.BuildGrid");
-            if (buildGridType == null)
-                return false;
-
-            foreach (object grid in GetBuildGridCandidates(buildGridType))
-            {
-                object activeGrid = GetMemberValue(grid.GetType(), grid, "activeGrid");
-                if (TryGetPartIndexFromPartGrid(activeGrid, part, out index))
-                    return true;
-
-                object inactiveGrid = GetMemberValue(grid.GetType(), grid, "inactiveGrid");
-                if (TryGetPartIndexFromPartGrid(inactiveGrid, part, out index))
-                    return true;
-            }
-
-            return false;
-        }
-
-        static bool TryGetPartIndexFromPartGrid(object partGrid, object part, out int index)
-        {
-            index = -1;
-            if (partGrid == null)
-                return false;
-
-            object partsHolder = GetMemberValue(partGrid.GetType(), partGrid, "partsHolder");
-            if (TryGetPartIndexFromCollection(partsHolder, part, out index))
-                return true;
-
-            return TryGetPartIndexFromCollection(partGrid, part, out index);
-        }
-
-        static bool TryGetPartIndexFromCollection(object source, object part, out int index)
-        {
-            index = -1;
-            if (source == null)
-                return false;
-
-            object parts = null;
-            MethodInfo getArray = source.GetType().GetMethod("GetArray", AllMembers, null, Type.EmptyTypes, null);
-            if (getArray != null)
-            {
-                try
-                {
-                    parts = getArray.Invoke(source, null);
-                }
-                catch
-                {
-                }
-            }
-
-            if (parts == null)
-                parts = GetMemberValue(source.GetType(), source, "parts");
-
-            if (!(parts is IEnumerable enumerable) || parts is string)
-                return false;
-
-            int currentIndex = 0;
-            foreach (object candidate in enumerable)
-            {
-                if (SameUnityObject(candidate, part))
-                {
-                    index = currentIndex;
-                    return true;
-                }
-
-                currentIndex++;
-            }
-
-            return false;
-        }
-
-        static bool SameUnityObject(object a, object b)
-        {
-            if (ReferenceEquals(a, b))
-                return true;
-
-            try
-            {
-                if (a is UnityEngine.Object unityA && b is UnityEngine.Object unityB)
-                    return unityA == unityB;
-            }
-            catch
-            {
-            }
-
-            return false;
         }
 
         static object FindPartFromBuildSelector()
@@ -1174,7 +1133,7 @@ namespace ReMass
             return list.Cast<object>().ToArray();
         }
 
-        static bool WriteSidecarMass(object part, double mass)
+        static bool WriteMassRecord(object part, double mass)
         {
             if (!PartIdBridge.TryGetPidForPart(part, out string address, out string partKey))
             {
@@ -1189,63 +1148,10 @@ namespace ReMass
             return wrote;
         }
 
-        static bool TryReadSidecarMass(object part, out double mass)
+        static bool TryReadMassRecord(object part, out double mass)
         {
             mass = 0d;
             return PartIdBridge.TryGetDouble(part, MassRecordOwner, MassRecordKey, out mass);
-        }
-
-        static string GetSidecarPath()
-        {
-            string appRoot = GetGameAppRootPath();
-            if (!string.IsNullOrEmpty(appRoot))
-                return Path.Combine(appRoot, "Mods", "ReMass", "mass-records.tsv");
-
-            return Path.Combine(Application.persistentDataPath, "ReMass", "mass-records.tsv");
-        }
-
-        static void EnsureRecordFileExists()
-        {
-            try
-            {
-                string path = GetSidecarPath();
-                string directory = Path.GetDirectoryName(path);
-                if (!string.IsNullOrEmpty(directory))
-                    Directory.CreateDirectory(directory);
-
-                if (!File.Exists(path))
-                    File.WriteAllText(path, "");
-            }
-            catch (Exception ex)
-            {
-                Debug.Log("[ReMass] Create mass records file failed: " + ex);
-            }
-        }
-
-        static string GetGameAppRootPath()
-        {
-            try
-            {
-                DirectoryInfo dir = new DirectoryInfo(Application.dataPath);
-                while (dir != null)
-                {
-                    string savingPath = Path.Combine(dir.FullName, "Saving", "Worlds");
-                    string modsPath = Path.Combine(dir.FullName, "Mods");
-                    if (Directory.Exists(savingPath) && Directory.Exists(modsPath))
-                        return dir.FullName;
-
-                    if (dir.Name.EndsWith(".app", StringComparison.OrdinalIgnoreCase))
-                        return dir.FullName;
-
-                    dir = dir.Parent;
-                }
-
-                return null;
-            }
-            catch
-            {
-                return null;
-            }
         }
 
         static bool TryGetPartName(object part, out string name)

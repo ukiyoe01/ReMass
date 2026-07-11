@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.0.1
+
+- The window now shows a clear "PartId required" notice (and hides the mass controls)
+  when PartId is not installed, instead of silently doing nothing. ReMass stores every
+  mass through PartId, so it can't work without it.
+- The "PartId not found" log is now printed once instead of every few seconds.
+- Removed dead internal code left over from an earlier file-based design (an unused
+  empty `mass-records.tsv` was being created; a build-grid index lookup path was never
+  called). No behavior change for the mass editor itself.
+
 ## v1.0.0
 
 - First public release of ReMass.
