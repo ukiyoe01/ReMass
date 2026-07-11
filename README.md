@@ -1,6 +1,6 @@
 # ReMass
 
-A Spaceflight Simulator DLL mod that adds a small floating window for retuning the
+A Spaceflight Simulator(SFS) DLL mod that adds a small floating window for retuning the
 selected part's mass in the build scene.
 
 Select a part, type the mass you want, press Enter. The override is saved per part
