@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.0.2
+
+- The window now animates open/closed with a quick slide instead of snapping.
+- Collapsed, it shrinks to a compact pill (title + button) instead of a full-width
+  bar, so it takes up less space when tucked away.
+- Reworded the missing-PartId notice ("save data" instead of "save mass").
+
 ## v1.0.1
 
 - The window now shows a clear "PartId required" notice (and hides the mass controls)

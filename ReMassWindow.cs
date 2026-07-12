@@ -32,6 +32,7 @@ namespace ReMass
 
         bool visible = true;
         bool collapsed;
+        float collapseT; // 0 = fully expanded, 1 = fully collapsed; animated toward the target.
         string massInput = "1";
         string status = "";
         object selectedPart;
@@ -134,6 +135,8 @@ namespace ReMass
             if (inBuildScene && Input.GetKeyDown(KeyCode.F9))
                 ToggleCollapse();
 
+            StepCollapseAnimation();
+
             UpdateTargetFromGameSelection();
             if (Time.realtimeSinceStartup >= nextPartIdCheck)
             {
@@ -192,6 +195,10 @@ namespace ReMass
         const float HeaderHeight = 36f;
         const float Pad = 14f;
         const float ExpandedHeight = 130f;
+        // Collapsed footprint: a compact pill (just wide enough for the title + button),
+        // not the full-width header bar, so it takes up less screen space when tucked away.
+        const float CollapsedWidth = 118f;
+        const float CollapseAnimDuration = 0.13f;
 
         void BuildCardUi()
         {
@@ -219,6 +226,11 @@ namespace ReMass
             cardRect.pivot = new Vector2(1f, 1f);
             cardRect.anchoredPosition = new Vector2(-20f, -20f);
             AddImage(cardRect.gameObject, CardColor).raycastTarget = true;
+
+            // Clip children to the card bounds so that, as the card height animates down on
+            // collapse, the body content slides out of view (and stops taking clicks) cleanly
+            // instead of overflowing past the shrinking background.
+            cardRect.gameObject.AddComponent<RectMask2D>();
 
             var outline = cardRect.gameObject.AddComponent<Outline>();
             outline.effectColor = new Color(1f, 1f, 1f, 0.28f);
@@ -308,20 +320,42 @@ namespace ReMass
         void ToggleCollapse()
         {
             collapsed = !collapsed;
-            ApplyCollapsedState();
-            BlockGameInputFor(0.5f);
-        }
-
-        void ApplyCollapsedState()
-        {
-            if (bodyRect != null)
-                bodyRect.gameObject.SetActive(!collapsed);
-
-            if (cardRect != null)
-                cardRect.sizeDelta = new Vector2(CardWidth, collapsed ? HeaderHeight : ExpandedHeight);
-
             if (collapseButtonText != null)
                 collapseButtonText.text = collapsed ? "+" : "–";
+            BlockGameInputFor(0.5f);
+            // The size change animates in StepCollapseAnimation(); nothing snaps here.
+        }
+
+        // Snaps the card straight to its collapsed/expanded size. Used once at build so the
+        // window doesn't play an open animation the moment the mod loads.
+        void ApplyCollapsedState()
+        {
+            collapseT = collapsed ? 1f : 0f;
+            if (collapseButtonText != null)
+                collapseButtonText.text = collapsed ? "+" : "–";
+            ApplyCardSize();
+        }
+
+        // Eases the card size toward the current collapsed/expanded target a little each frame.
+        void StepCollapseAnimation()
+        {
+            float target = collapsed ? 1f : 0f;
+            if (Mathf.Approximately(collapseT, target))
+                return;
+
+            collapseT = Mathf.MoveTowards(collapseT, target, Time.unscaledDeltaTime / CollapseAnimDuration);
+            ApplyCardSize();
+        }
+
+        void ApplyCardSize()
+        {
+            if (cardRect == null)
+                return;
+
+            float e = collapseT * collapseT * (3f - 2f * collapseT); // smoothstep for a softer feel
+            cardRect.sizeDelta = new Vector2(
+                Mathf.Lerp(CardWidth, CollapsedWidth, e),
+                Mathf.Lerp(ExpandedHeight, HeaderHeight, e));
         }
 
         void OnInputEndEdit(string value)
@@ -402,7 +436,7 @@ namespace ReMass
                 if (alertText.gameObject.activeSelf != missing)
                     alertText.gameObject.SetActive(missing);
                 if (missing)
-                    alertText.text = "<size=20><b>PartId required</b></size>\n<color=#c9c9c9>Install PartId to save mass</color>";
+                    alertText.text = "<size=20><b>PartId required</b></size>\n<color=#c9c9c9>Install PartId to save data</color>";
             }
 
             SetActiveSafe(targetText, !missing);
