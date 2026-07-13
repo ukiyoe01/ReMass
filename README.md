@@ -77,4 +77,5 @@ ReMass references PartId only by reflection.
 
 ## License
 
+MIT
 See [LICENSE](LICENSE).
