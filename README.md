@@ -40,9 +40,7 @@ In the build scene, a small card appears in the top-right corner.
   negative values.
 - **Press Enter** to apply. Applying only happens on Enter, never on focus loss, so
   clicking a different part never rewrites it by accident.
-- **Collapse / expand** with the `–` / `+` button in the header, or press `F9` (when
-  your OS doesn't intercept it). Collapsing only shrinks the card to its header — the
-  window never disappears.
+- **Collapse / expand** with the `–` / `+` button in the header.
 - **Drag** the header to move the card.
 
 The hint line under the input stays empty in normal use; it only shows an amber
