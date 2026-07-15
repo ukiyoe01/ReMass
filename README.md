@@ -1,4 +1,4 @@
-# ReMass
+# ReMass v1.0.2
 
 A Spaceflight Simulator(SFS) DLL mod that adds a small floating window for retuning the
 selected part's mass in the build scene.
