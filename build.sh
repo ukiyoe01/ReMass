@@ -29,9 +29,9 @@ mkdir -p "$ROOT/dist"
   -r:"$MANAGED/UnityEngine.TextRenderingModule.dll" \
   -r:"$MANAGED/UnityEngine.UI.dll" \
   -r:"$MANAGED/UnityEngine.UIModule.dll" \
+  -r:"$MANAGED/Unity.TextMeshPro.dll" \
   "$ROOT/Main.cs" \
   "$ROOT/ReMassWindow.cs" \
-  "$ROOT/PartIdBridge.cs" \
-  "$ROOT/MassPanelTouchBlocker.cs"
+  "$ROOT/PartIdBridge.cs"
 
 echo "$OUT"

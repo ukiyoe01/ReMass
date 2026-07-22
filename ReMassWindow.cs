@@ -8,9 +8,13 @@ using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using ModLoader;
+using TMPro;
 using UnityEngine;
-using UnityEngine.EventSystems;
-using UnityEngine.UI;
+using ModBuilder = SFS.UI.ModGUI.Builder;
+using ModButton = SFS.UI.ModGUI.Button;
+using ModLabel = SFS.UI.ModGUI.Label;
+using ModTextInput = SFS.UI.ModGUI.TextInput;
+using ModWindow = SFS.UI.ModGUI.Window;
 
 namespace ReMass
 {
@@ -22,9 +26,6 @@ namespace ReMass
 
         static float blockInputUntil;
 
-        static readonly Color CardColor = new Color(0.08f, 0.08f, 0.08f, 0.94f);
-        static readonly Color HeaderColor = new Color(0.15f, 0.15f, 0.15f, 0.98f);
-        static readonly Color ButtonColor = new Color(0.20f, 0.22f, 0.25f, 0.98f);
         // The "owner" tag stored in every mass record (PartId pid-records.tsv). It links saved
         // masses to this mod. Keep it stable once released, or existing mass records orphan.
         const string MassRecordOwner = "ReMass";
@@ -44,14 +45,18 @@ namespace ReMass
         float nextForcedRestore;
         float nextRuntimePartWatch;
         int lastRuntimePartSignature = int.MinValue;
+        float nextUiBuild;
         GameObject uiRoot;
+        ModWindow nativeWindow;
         RectTransform cardRect;
         RectTransform bodyRect;
-        Text targetText;
-        Text statusText;
-        Text collapseButtonText;
-        Text alertText;
-        InputField massField;
+        ModLabel targetText;
+        ModLabel massLabel;
+        ModLabel unitText;
+        ModLabel statusText;
+        ModLabel alertText;
+        ModButton collapseButton;
+        ModTextInput massField;
         static readonly Hashtable editedMassByPartId = new Hashtable();
         static readonly Hashtable restoredMassByPartId = new Hashtable();
         float nextBlueprintAddressScan;
@@ -92,7 +97,7 @@ namespace ReMass
         {
             PartIdBridge.Ensure();
             partIdMissing = !PartIdBridge.IsAvailable();
-            BuildCardUi();
+            TryBuildCardUi();
             RefreshUiText();
             ScheduleForcedRestore("mod loaded");
 
@@ -121,6 +126,12 @@ namespace ReMass
 
         void Update()
         {
+            if (uiRoot == null && Time.realtimeSinceStartup >= nextUiBuild)
+            {
+                nextUiBuild = Time.realtimeSinceStartup + 0.5f;
+                TryBuildCardUi();
+            }
+
             bool inBuildScene = IsInBuildScene();
 
             // The whole card only appears in the build scene; elsewhere (main menu, flight, …)
@@ -190,129 +201,91 @@ namespace ReMass
             return main != null;
         }
 
-        // ── Layout constants (logical px against the 1600x900 reference resolution) ──
-        const float CardWidth = 300f;
-        const float HeaderHeight = 36f;
-        const float Pad = 14f;
-        const float ExpandedHeight = 130f;
-        // Collapsed footprint: a compact pill (just wide enough for the title + button),
-        // not the full-width header bar, so it takes up less screen space when tucked away.
-        const float CollapsedWidth = 118f;
+        const float CardWidth = 330f;
+        const float HeaderHeight = 52f;
+        const float Pad = 18f;
+        const float ExpandedHeight = 166f;
+        const float CollapsedWidth = 176f;
         const float CollapseAnimDuration = 0.13f;
+
+        void TryBuildCardUi()
+        {
+            try
+            {
+                BuildCardUi();
+                Debug.Log("[ReMass] Floating window is using SFS ModGUI prefabs.");
+            }
+            catch (Exception exception)
+            {
+                if (uiRoot != null)
+                    Destroy(uiRoot);
+                uiRoot = null;
+                nativeWindow = null;
+                cardRect = null;
+                Debug.LogWarning("[ReMass] SFS ModGUI is not ready yet: " + exception.Message);
+            }
+        }
 
         void BuildCardUi()
         {
-            EnsureEventSystem();
+            uiRoot = ModBuilder.CreateHolder(ModBuilder.SceneToAttach.BaseScene, "ReMass_UI");
+            nativeWindow = ModBuilder.CreateWindow(uiRoot.transform, 0x524D4153, (int)CardWidth, (int)ExpandedHeight,
+                -20, -20, true, true, 0.94f, "ReMass");
 
-            uiRoot = new GameObject("ReMass_CardCanvas", typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
-            uiRoot.transform.SetParent(transform, false);
-
-            var canvas = uiRoot.GetComponent<Canvas>();
-            canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-            canvas.sortingOrder = short.MaxValue;
-
-            // Scale by screen height so the card tracks the game's own top-right buttons
-            // regardless of the user's monitor resolution / DPI.
-            var scaler = uiRoot.GetComponent<CanvasScaler>();
-            scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
-            scaler.referenceResolution = new Vector2(1600f, 900f);
-            scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
-            scaler.matchWidthOrHeight = 1f;
-
-            // ── Card: anchored to the top-right corner, out of the build canvas. ──
-            cardRect = CreateRect("Card", uiRoot.transform, new Vector2(CardWidth, ExpandedHeight));
+            cardRect = nativeWindow.rectTransform;
             cardRect.anchorMin = new Vector2(1f, 1f);
             cardRect.anchorMax = new Vector2(1f, 1f);
             cardRect.pivot = new Vector2(1f, 1f);
             cardRect.anchoredPosition = new Vector2(-20f, -20f);
-            AddImage(cardRect.gameObject, CardColor).raycastTarget = true;
 
-            // Clip children to the card bounds so that, as the card height animates down on
-            // collapse, the body content slides out of view (and stops taking clicks) cleanly
-            // instead of overflowing past the shrinking background.
-            cardRect.gameObject.AddComponent<RectMask2D>();
+            bodyRect = nativeWindow.ChildrenHolder as RectTransform;
+            if (bodyRect == null)
+                throw new InvalidOperationException("native window has no content holder");
 
-            var outline = cardRect.gameObject.AddComponent<Outline>();
-            outline.effectColor = new Color(1f, 1f, 1f, 0.28f);
-            outline.effectDistance = new Vector2(1f, -1f);
-
-            // Register with SFS's own touch system so clicks on the card don't fall through to
-            // the build grid (Harmony input-blocking doesn't compile on Apple Silicon).
-            var blocker = cardRect.gameObject.AddComponent<MassPanelTouchBlocker>();
-            blocker.panel = cardRect;
-
-            // ── Header: a full-width strip pinned to the top; drag handle + title + collapse. ──
-            RectTransform header = CreateRect("Header", cardRect, Vector2.zero);
-            header.anchorMin = new Vector2(0f, 1f);
-            header.anchorMax = new Vector2(1f, 1f);
-            header.pivot = new Vector2(0f, 1f);
-            header.anchoredPosition = Vector2.zero;
-            header.sizeDelta = new Vector2(0f, HeaderHeight);
-            AddImage(header.gameObject, HeaderColor).raycastTarget = true;
-            var drag = header.gameObject.AddComponent<CardDragHandle>();
-            drag.card = cardRect;
-            drag.owner = this;
-
-            // Title fills the header row (minus the collapse button) and is vertically centred.
-            Text title = CreateText("Title", header, "ReMass", 15, TextAnchor.MiddleLeft);
-            title.color = new Color(1f, 1f, 1f, 0.9f);
-            FillParent(title.rectTransform, Pad, 0f, HeaderHeight, 0f);
-
-            RectTransform collapseBtn = CreateButton("Collapse", header, "–", ToggleCollapse);
-            collapseBtn.anchorMin = new Vector2(1f, 1f);
-            collapseBtn.anchorMax = new Vector2(1f, 1f);
-            collapseBtn.pivot = new Vector2(1f, 1f);
-            collapseBtn.anchoredPosition = Vector2.zero;
-            collapseBtn.sizeDelta = new Vector2(HeaderHeight, HeaderHeight);
-            var collapseImg = collapseBtn.GetComponent<Image>();
-            if (collapseImg != null)
-                collapseImg.color = new Color(0.30f, 0.33f, 0.38f, 1f);
-            collapseButtonText = collapseBtn.GetComponentInChildren<Text>();
-            if (collapseButtonText != null)
+            collapseButton = ModBuilder.CreateButton(cardRect, 38, 34, 0, 0, ToggleCollapse, "−");
+            TextMeshProUGUI collapseText = collapseButton.gameObject.GetComponentInChildren<TextMeshProUGUI>();
+            if (collapseText != null)
             {
-                collapseButtonText.fontSize = 22;
-                collapseButtonText.color = new Color(1f, 1f, 1f, 0.95f);
+                collapseText.enableAutoSizing = false;
+                collapseText.fontSize = 18f;
             }
-
-            // ── Body: everything below the header; can be hidden when collapsed. ──
-            bodyRect = CreateRect("Body", cardRect, Vector2.zero);
-            bodyRect.anchorMin = new Vector2(0f, 1f);
-            bodyRect.anchorMax = new Vector2(1f, 1f);
-            bodyRect.pivot = new Vector2(0f, 1f);
-            bodyRect.anchoredPosition = new Vector2(0f, -HeaderHeight);
-            bodyRect.sizeDelta = new Vector2(0f, ExpandedHeight - HeaderHeight);
+            PlaceTopRight(collapseButton.rectTransform, 8f, 8f, 38f, 34f);
 
             float innerW = CardWidth - Pad * 2f;
 
-            // Row 1 — selected part name + current mass.
-            targetText = CreateText("Target", bodyRect, "Select a part", 16, TextAnchor.MiddleLeft);
-            targetText.supportRichText = true;
-            targetText.color = new Color(0.82f, 0.82f, 0.82f, 1f);
-            Place(targetText.rectTransform, Pad, 12f, innerW, 24f);
+            targetText = CreateNativeLabel(bodyRect, "Select a part", 15f, TextAlignmentOptions.MidlineLeft);
+            targetText.Color = new Color(0.82f, 0.82f, 0.82f, 1f);
+            targetText.gameObject.name = "Target";
+            Place(targetText.rectTransform, Pad, 8f, innerW, 28f);
 
-            // Row 2 — mass input.
-            massField = CreateInputField("MassInput", bodyRect, massInput);
-            Place(massField.GetComponent<RectTransform>(), Pad, 42f, innerW, 40f);
-            massField.onValueChanged.AddListener(value =>
+            massLabel = CreateNativeLabel(bodyRect, "Mass", 15f, TextAlignmentOptions.MidlineLeft);
+            massLabel.gameObject.name = "MassLabel";
+            Place(massLabel.rectTransform, Pad, 43f, 54f, 42f);
+
+            massField = ModBuilder.CreateTextInput(bodyRect, 190, 44, 0, 0, massInput, null);
+            massField.gameObject.name = "MassInput";
+            Place(massField.rectTransform, Pad + 60f, 42f, 190f, 44f);
+            ConfigureInputField(massField.field);
+            massField.field.onValueChanged.AddListener(value =>
             {
                 massInput = value;
                 editingInput = true;
             });
-            massField.onEndEdit.AddListener(OnInputEndEdit);
+            massField.field.onEndEdit.AddListener(OnInputEndEdit);
 
-            // Row 3 — status / hint line (dual purpose: grey hint, or amber error).
-            statusText = CreateText("Status", bodyRect, "", 12, TextAnchor.MiddleLeft);
-            Place(statusText.rectTransform, Pad, 86f, innerW, 18f);
+            unitText = CreateNativeLabel(bodyRect, "t", 15f, TextAlignmentOptions.MidlineLeft);
+            unitText.gameObject.name = "MassUnit";
+            Place(unitText.rectTransform, Pad + 260f, 43f, 26f, 42f);
 
-            // Overlay shown ONLY when PartId is missing. ReMass stores every mass through PartId,
-            // so without it the mass controls do nothing — we hide them and show this notice
-            // instead. Covers the whole body; toggled by UpdatePartIdAlert().
-            alertText = CreateText("PartIdAlert", bodyRect, "", 18, TextAnchor.MiddleCenter);
-            alertText.supportRichText = true;
-            alertText.horizontalOverflow = HorizontalWrapMode.Wrap;
-            alertText.color = new Color(1f, 0.52f, 0.42f, 1f);
-            FillParent(alertText.rectTransform, Pad, 8f, ExpandedHeight - HeaderHeight - 16f, Pad);
-            alertText.gameObject.SetActive(false);
+            statusText = CreateNativeLabel(bodyRect, "", 13f, TextAlignmentOptions.MidlineLeft);
+            statusText.gameObject.name = "Status";
+            Place(statusText.rectTransform, Pad, 94f, innerW, 24f);
+
+            alertText = CreateNativeLabel(bodyRect, "", 18f, TextAlignmentOptions.Center);
+            alertText.gameObject.name = "PartIdAlert";
+            alertText.Color = new Color(1f, 0.52f, 0.42f, 1f);
+            Place(alertText.rectTransform, Pad, 8f, innerW, 100f);
+            alertText.Active = false;
 
             ApplyCollapsedState();
         }
@@ -320,8 +293,8 @@ namespace ReMass
         void ToggleCollapse()
         {
             collapsed = !collapsed;
-            if (collapseButtonText != null)
-                collapseButtonText.text = collapsed ? "+" : "–";
+            if (collapseButton != null)
+                collapseButton.Text = collapsed ? "+" : "−";
             BlockGameInputFor(0.5f);
             // The size change animates in StepCollapseAnimation(); nothing snaps here.
         }
@@ -331,8 +304,8 @@ namespace ReMass
         void ApplyCollapsedState()
         {
             collapseT = collapsed ? 1f : 0f;
-            if (collapseButtonText != null)
-                collapseButtonText.text = collapsed ? "+" : "–";
+            if (collapseButton != null)
+                collapseButton.Text = collapsed ? "+" : "−";
             ApplyCardSize();
         }
 
@@ -353,7 +326,7 @@ namespace ReMass
                 return;
 
             float e = collapseT * collapseT * (3f - 2f * collapseT); // smoothstep for a softer feel
-            cardRect.sizeDelta = new Vector2(
+            nativeWindow.Size = new Vector2(
                 Mathf.Lerp(CardWidth, CollapsedWidth, e),
                 Mathf.Lerp(ExpandedHeight, HeaderHeight, e));
         }
@@ -386,7 +359,7 @@ namespace ReMass
 
             if (selectedPart == null)
             {
-                targetText.text = "<color=#777>No part selected</color>";
+                targetText.Text = "<color=#777>No part selected</color>";
                 lastAutoReadPartId = int.MinValue;
             }
             else
@@ -396,9 +369,7 @@ namespace ReMass
                     lastMass = currentMass;
 
                 string partName = DescribePart(selectedPart);
-                targetText.text = haveMass
-                    ? "<color=#ffffff>" + partName + "</color>   <color=#8ecfff>" + Format(currentMass) + " t</color>"
-                    : "<color=#ffffff>" + partName + "</color>";
+                targetText.Text = "<color=#ffffff>" + partName + "</color>";
 
                 // Auto-populate the input field when the selection changes (but never overwrite
                 // what the user is currently typing).
@@ -406,8 +377,8 @@ namespace ReMass
                 {
                     lastAutoReadPartId = id;
                     massInput = Format(currentMass);
-                    if (massField != null && massField.text != massInput)
-                        massField.text = massInput;
+                    if (massField != null && massField.Text != massInput)
+                        massField.Text = massInput;
                 }
             }
 
@@ -415,12 +386,12 @@ namespace ReMass
             // something goes wrong, e.g. an unparseable input.
             if (string.IsNullOrEmpty(status))
             {
-                statusText.text = "";
+                statusText.Text = "";
             }
             else
             {
-                statusText.text = status;
-                statusText.color = new Color(1f, 0.7f, 0.35f, 0.95f);
+                statusText.Text = status;
+                statusText.Color = new Color(1f, 0.7f, 0.35f, 0.95f);
             }
         }
 
@@ -433,20 +404,17 @@ namespace ReMass
 
             if (alertText != null)
             {
-                if (alertText.gameObject.activeSelf != missing)
-                    alertText.gameObject.SetActive(missing);
+                if (alertText.Active != missing)
+                    alertText.Active = missing;
                 if (missing)
-                    alertText.text = "<size=20><b>PartId required</b></size>\n<color=#c9c9c9>Install PartId to save data</color>";
+                    alertText.Text = "<size=20><b>PartId required</b></size>\n<color=#c9c9c9>Install PartId to save data</color>";
             }
 
-            SetActiveSafe(targetText, !missing);
-            SetActiveSafe(statusText, !missing);
+            SetActiveSafe(targetText != null ? targetText.gameObject : null, !missing);
+            SetActiveSafe(massLabel != null ? massLabel.gameObject : null, !missing);
+            SetActiveSafe(unitText != null ? unitText.gameObject : null, !missing);
+            SetActiveSafe(statusText != null ? statusText.gameObject : null, !missing);
             SetActiveSafe(massField != null ? massField.gameObject : null, !missing);
-        }
-
-        static void SetActiveSafe(Graphic graphic, bool active)
-        {
-            SetActiveSafe(graphic != null ? graphic.gameObject : null, active);
         }
 
         static void SetActiveSafe(GameObject go, bool active)
@@ -473,83 +441,32 @@ namespace ReMass
             blockInputUntil = Mathf.Max(blockInputUntil, Time.realtimeSinceStartup + seconds);
         }
 
-        static void EnsureEventSystem()
+        static ModLabel CreateNativeLabel(Transform parent, string value, float fontSize, TextAlignmentOptions alignment)
         {
-            if (UnityEngine.Object.FindObjectOfType<EventSystem>() != null)
+            ModLabel label = ModBuilder.CreateLabel(parent, 100, 24, 0, 0, value);
+            label.FontSize = fontSize;
+            label.TextAlignment = alignment;
+            return label;
+        }
+
+        static void ConfigureInputField(TMP_InputField input)
+        {
+            if (input == null)
                 return;
 
-            var eventSystem = new GameObject("ReMass_EventSystem", typeof(EventSystem), typeof(StandaloneInputModule));
-            DontDestroyOnLoad(eventSystem);
-        }
+            if (input.textComponent != null)
+            {
+                input.textComponent.enableAutoSizing = false;
+                input.textComponent.fontSize = 16f;
+            }
 
-        static RectTransform CreateRect(string name, Transform parent, Vector2 size)
-        {
-            var go = new GameObject(name, typeof(RectTransform));
-            go.transform.SetParent(parent, false);
-            var rect = go.GetComponent<RectTransform>();
-            rect.sizeDelta = size;
-            return rect;
-        }
-
-        static Image AddImage(GameObject go, Color color)
-        {
-            var image = go.AddComponent<Image>();
-            image.color = color;
-            image.raycastTarget = true;
-            return image;
-        }
-
-        static Text CreateText(string name, Transform parent, string value, int fontSize, TextAnchor alignment)
-        {
-            var rect = CreateRect(name, parent, Vector2.zero);
-            var text = rect.gameObject.AddComponent<Text>();
-            text.font = Resources.GetBuiltinResource<Font>("Arial.ttf");
-            text.fontSize = fontSize;
-            text.color = Color.white;
-            text.alignment = alignment;
-            text.text = value;
-            text.raycastTarget = false;
-            return text;
-        }
-
-        // Creates a button with a centred label. The caller positions the returned rect.
-        static RectTransform CreateButton(string name, Transform parent, string label, UnityEngine.Events.UnityAction action)
-        {
-            var rect = CreateRect(name, parent, new Vector2(40f, 40f));
-            var image = AddImage(rect.gameObject, ButtonColor);
-            var button = rect.gameObject.AddComponent<Button>();
-            button.targetGraphic = image;
-            button.onClick.AddListener(action);
-
-            Text text = CreateText("Text", rect, label, 17, TextAnchor.MiddleCenter);
-            Stretch(text.rectTransform, 0f, 0f, 0f, 0f);
-            return rect;
-        }
-
-        static InputField CreateInputField(string name, Transform parent, string value)
-        {
-            var rect = CreateRect(name, parent, new Vector2(180f, 40f));
-            var image = AddImage(rect.gameObject, new Color(0.03f, 0.03f, 0.03f, 0.98f));
-
-            var fieldOutline = rect.gameObject.AddComponent<Outline>();
-            fieldOutline.effectColor = new Color(1f, 1f, 1f, 0.18f);
-            fieldOutline.effectDistance = new Vector2(1f, -1f);
-
-            var input = rect.gameObject.AddComponent<InputField>();
-            input.targetGraphic = image;
-
-            Text text = CreateText("Text", rect, value, 17, TextAnchor.MiddleLeft);
-            text.color = Color.white;
-            Stretch(text.rectTransform, 12f, 4f, 12f, 4f);
-            input.textComponent = text;
-            input.text = value;
-
-            Text placeholder = CreateText("Placeholder", rect, "mass in tons", 17, TextAnchor.MiddleLeft);
-            placeholder.color = new Color(1f, 1f, 1f, 0.3f);
-            Stretch(placeholder.rectTransform, 12f, 4f, 12f, 4f);
-            input.placeholder = placeholder;
-
-            return input;
+            TMP_Text placeholder = input.placeholder as TMP_Text;
+            if (placeholder != null)
+            {
+                placeholder.enableAutoSizing = false;
+                placeholder.fontSize = 16f;
+                placeholder.text = "mass in tons";
+            }
         }
 
         // Positions rect against its parent's TOP-LEFT corner: x grows right, yTop grows down
@@ -564,48 +481,13 @@ namespace ReMass
             rect.sizeDelta = new Vector2(w, h);
         }
 
-        // Stretches rect horizontally across its parent, top-anchored, with an explicit height.
-        static void FillParent(RectTransform rect, float left, float top, float height, float right)
+        static void PlaceTopRight(RectTransform rect, float right, float top, float width, float height)
         {
-            rect.anchorMin = new Vector2(0f, 1f);
+            rect.anchorMin = new Vector2(1f, 1f);
             rect.anchorMax = new Vector2(1f, 1f);
-            rect.pivot = new Vector2(0f, 1f);
-            rect.offsetMin = new Vector2(left, -top - height);
-            rect.offsetMax = new Vector2(-right, -top);
-        }
-
-        static void Stretch(RectTransform rect, float left, float top, float right, float bottom)
-        {
-            rect.anchorMin = Vector2.zero;
-            rect.anchorMax = Vector2.one;
-            rect.offsetMin = new Vector2(left, bottom);
-            rect.offsetMax = new Vector2(-right, -top);
-        }
-
-        public class CardDragHandle : MonoBehaviour, IBeginDragHandler, IDragHandler, IPointerDownHandler
-        {
-            public RectTransform card;
-            public ReMassWindow owner;
-            Vector2 offset;
-
-            public void OnPointerDown(PointerEventData eventData)
-            {
-                BlockGameInputFor(0.75f);
-            }
-
-            public void OnBeginDrag(PointerEventData eventData)
-            {
-                BlockGameInputFor(0.75f);
-                RectTransformUtility.ScreenPointToLocalPointInRectangle(card.parent as RectTransform, eventData.position, eventData.pressEventCamera, out Vector2 localPoint);
-                offset = card.anchoredPosition - localPoint;
-            }
-
-            public void OnDrag(PointerEventData eventData)
-            {
-                BlockGameInputFor(0.75f);
-                RectTransformUtility.ScreenPointToLocalPointInRectangle(card.parent as RectTransform, eventData.position, eventData.pressEventCamera, out Vector2 localPoint);
-                card.anchoredPosition = localPoint + offset;
-            }
+            rect.pivot = new Vector2(1f, 1f);
+            rect.anchoredPosition = new Vector2(-right, -top);
+            rect.sizeDelta = new Vector2(width, height);
         }
 
         void ApplyMassFromInput()
@@ -644,8 +526,8 @@ namespace ReMass
             {
                 lastMass = value;
                 massInput = Format(value);
-                if (massField != null && massField.text != massInput)
-                    massField.text = massInput;
+                if (massField != null && massField.Text != massInput)
+                    massField.Text = massInput;
                 RememberEditedMass(targetPart, value);
                 RefreshMass(targetPart);
                 SaveBuildPersistent();

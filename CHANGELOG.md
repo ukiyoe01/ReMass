@@ -1,5 +1,20 @@
 # Changelog
 
+## v1.1.1
+
+- Reworked the mass editor into a compact form: part name on the first line and
+  `Mass [input] t` on the second.
+- Removed the duplicated current-mass value from the part-name line.
+- Reduced excess window height and narrowed the input field to restore visual balance.
+
+## v1.1.0
+
+- Replaced the custom Canvas skin with SFS's built-in ModGUI window, label and input
+  prefabs, including the game's native font and interaction styling.
+- Increased the window spacing and retained the animated compact collapse behavior.
+- The native UI is retried automatically if SFS's prefab loader is not ready when the
+  mod first loads.
+
 ## v1.0.2
 
 - The window now animates open/closed with a quick slide instead of snapping.

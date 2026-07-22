@@ -1,4 +1,4 @@
-# ReMass v1.0.2
+# ReMass v1.1.1
 
 A Spaceflight Simulator(SFS) DLL mod that adds a small floating window for retuning the
 selected part's mass in the build scene.
@@ -32,7 +32,7 @@ release, drop it in `Mods/ReMass/`, and make sure `PartId.dll` is present in
 
 ## Usage
 
-In the build scene, a small card appears in the top-right corner.
+In the build scene, a native SFS-style window appears in the top-right corner.
 
 - **Select a part.** Its name and current mass are read automatically — there is no
   Read button.
@@ -57,11 +57,10 @@ ReMass writes the override as a PartId record:
 Records live in PartId's own file, `Mods/PartId/pid-records.tsv`. ReMass and PartId
 never modify your blueprint or save files.
 
-## Platform note
+## Interface
 
-Input blocking is done with a small `SFS.Input.I_Touchable` shim rather than Harmony
-patches, because Harmony patching fails on Apple Silicon (every patch logs an
-"IL Compile Error"). The shim approach works the same on all platforms.
+ReMass uses SFS's built-in `SFS.UI.ModGUI` window, label and text-input prefabs. The
+game stores this styling in Unity prefabs rather than CSS or USS files.
 
 ## Build
 
