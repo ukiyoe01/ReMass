@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.1.2
+
+- Widened the collapsed card so the `ReMass` title stays clear of the expand button.
+- Increased the expand/collapse symbol size to match the other editor cards.
+
 ## v1.1.1
 
 - Reworked the mass editor into a compact form: part name on the first line and

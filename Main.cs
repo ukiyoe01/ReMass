@@ -12,7 +12,7 @@ namespace ReMass
         public override string DisplayName => "ReMass";
         public override string Author => "01";
         public override string MinimumGameVersionNecessary => "1.5.10.2";
-        public override string ModVersion => "v1.1.1";
+        public override string ModVersion => "v1.1.2";
         public override string Description => "Floating window for retuning the selected part's mass.";
         public override string IconLink => "";
 

@@ -205,7 +205,7 @@ namespace ReMass
         const float HeaderHeight = 52f;
         const float Pad = 18f;
         const float ExpandedHeight = 166f;
-        const float CollapsedWidth = 176f;
+        const float CollapsedWidth = 216f;
         const float CollapseAnimDuration = 0.13f;
 
         void TryBuildCardUi()
@@ -247,7 +247,7 @@ namespace ReMass
             if (collapseText != null)
             {
                 collapseText.enableAutoSizing = false;
-                collapseText.fontSize = 18f;
+                collapseText.fontSize = 24f;
             }
             PlaceTopRight(collapseButton.rectTransform, 8f, 8f, 38f, 34f);
 
