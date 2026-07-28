@@ -1,5 +1,23 @@
 # Changelog
 
+## v1.1.4
+
+- Restrict runtime detection and mass restore to parts in SFS build holders or parts
+  owned by a spawned rocket.
+- Exclude part-pack catalog and thumbnail prefabs, preventing large packs from
+  triggering hundreds of unnecessary pid lookups and restore schedules.
+
+## v1.1.3
+
+- Removed every ReMass call to `BuildState.UpdatePersistent`; automatic mass restore
+  can no longer rewrite a partially built launch blueprint.
+- Replaced the four-second restore burst with one restore pass per runtime part-list
+  rebuild, preventing repeated full-part scans during launch.
+- Stopped generic mass refresh calls from resetting fixed-mass parts such as engines
+  back to their stock value.
+- Verify the applied value before recording it and suppress repeated retries when a
+  runtime part rejects an old record.
+
 ## v1.1.2
 
 - Widened the collapsed card so the `ReMass` title stays clear of the expand button.

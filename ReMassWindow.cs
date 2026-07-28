@@ -41,8 +41,8 @@ namespace ReMass
         bool editingInput;
         double lastMass;
         float nextSavedMassScan;
-        float forcedRestoreUntil;
-        float nextForcedRestore;
+        bool forcedRestorePending;
+        float forcedRestoreAt;
         float nextRuntimePartWatch;
         int lastRuntimePartSignature = int.MinValue;
         float nextUiBuild;
@@ -524,13 +524,21 @@ namespace ReMass
 
             if (TrySetMass(targetPart, value, out string _))
             {
+                RefreshMass(targetPart);
+                if (!TryReadMass(targetPart, out double appliedMass, out _) ||
+                    Math.Abs(appliedMass - value) > 0.005d)
+                {
+                    status = "Part rejected mass";
+                    Debug.Log("[ReMass] Mass verification failed. Requested " + Format(value) +
+                              ", read back " + Format(appliedMass) + ". Nothing was saved.");
+                    return;
+                }
+
                 lastMass = value;
                 massInput = Format(value);
                 if (massField != null && massField.Text != massInput)
                     massField.Text = massInput;
                 RememberEditedMass(targetPart, value);
-                RefreshMass(targetPart);
-                SaveBuildPersistent();
                 PartIdBridge.EnsureBlueprintPids(true);
                 WriteMassRecord(targetPart, value);
                 status = "";
@@ -604,26 +612,29 @@ namespace ReMass
         void ScheduleForcedRestore(string reason)
         {
             float now = Time.realtimeSinceStartup;
-            bool wasInactive = now >= forcedRestoreUntil;
+            bool wasPending = forcedRestorePending;
 
-            forcedRestoreUntil = Math.Max(forcedRestoreUntil, now + 4f);
-            nextForcedRestore = 0f;
+            // Restore once after the scene or runtime part list settles. WatchRuntimePartList
+            // schedules another pass if SFS rebuilds the parts again, so a timed retry burst is
+            // unnecessary and can fight scene initialization.
+            forcedRestorePending = true;
+            forcedRestoreAt = now + 0.15f;
             nextSavedMassScan = 0f;
 
-            if (wasInactive)
+            if (!wasPending)
                 Debug.Log("[ReMass] Scheduled forced mass restore after " + reason + ".");
         }
 
         bool RunForcedRestoreIfNeeded()
         {
             float now = Time.realtimeSinceStartup;
-            if (now > forcedRestoreUntil)
+            if (!forcedRestorePending)
                 return false;
 
-            if (now < nextForcedRestore)
+            if (now < forcedRestoreAt)
                 return true;
 
-            nextForcedRestore = now + 0.25f;
+            forcedRestorePending = false;
             RestoreSavedMassesFromPartVariables(true);
             return true;
         }
@@ -654,26 +665,9 @@ namespace ReMass
         {
             count = 0;
 
-            Type partType = FindType("SFS.Parts.Part");
-            if (partType == null)
-                return 0;
-
-            UnityEngine.Object[] parts;
-            try
-            {
-                parts = UnityEngine.Object.FindObjectsOfType(partType);
-            }
-            catch
-            {
-                return 0;
-            }
-
             var ids = new List<int>();
-            foreach (object part in parts)
+            foreach (object part in GetActualCraftParts())
             {
-                if (!IsUsablePart(part))
-                    continue;
-
                 if (TryGetPartId(part, out int id))
                     ids.Add(id);
             }
@@ -702,26 +696,8 @@ namespace ReMass
             // re-parses the whole blueprint needlessly and stutters large craft.
             PartIdBridge.EnsureBlueprintPids(false);
 
-            Type partType = FindType("SFS.Parts.Part");
-            if (partType == null)
-                return;
-
-            UnityEngine.Object[] parts;
-            try
+            foreach (object part in GetActualCraftParts())
             {
-                parts = UnityEngine.Object.FindObjectsOfType(partType);
-            }
-            catch
-            {
-                return;
-            }
-
-            bool saveNeeded = false;
-            foreach (object part in parts)
-            {
-                if (!IsUsablePart(part))
-                    continue;
-
                 if (!TryReadMassRecord(part, out double savedMass))
                     continue;
 
@@ -748,23 +724,131 @@ namespace ReMass
                 if (TrySetMass(part, savedMass, out string target))
                 {
                     RefreshMass(part);
-                    saveNeeded = saveNeeded || needsRestore;
+                    bool verified = TryReadMass(part, out double verifiedMass, out _) &&
+                                    Math.Abs(verifiedMass - savedMass) <= 0.005d;
 
                     if (haveId)
                     {
                         bool firstTime = !(restoredMassByPartId[id] is double);
+                        // Remember the attempt even if the part rejects the value. This prevents
+                        // a bad or obsolete record from being retried every half second. A rebuilt
+                        // runtime part receives a new instance id and gets one fresh attempt.
                         restoredMassByPartId[id] = savedMass;
-                        if (firstTime || needsRestore)
+                        if (verified && (firstTime || needsRestore))
                         {
-                            string verified = TryReadMass(part, out double verifiedMass, out _) ? ", verified " + Format(verifiedMass) : "";
-                            Debug.Log("[ReMass] Restored saved mass " + Format(savedMass) + " via " + target + verified);
+                            Debug.Log("[ReMass] Restored saved mass " + Format(savedMass) +
+                                      " via " + target + ", verified " + Format(verifiedMass) + ".");
+                        }
+                        else if (!verified && firstTime)
+                        {
+                            Debug.Log("[ReMass] Saved mass " + Format(savedMass) +
+                                      " was rejected by the runtime part; read back " +
+                                      Format(verifiedMass) + ". Restore will not be retried on this instance.");
                         }
                     }
                 }
             }
+        }
 
-            if (saveNeeded)
-                SaveBuildPersistent();
+        static object[] GetActualCraftParts()
+        {
+            var result = new List<object>();
+            var instanceIds = new HashSet<int>();
+
+            // Build parts are taken from SFS's real build holders. Part-pack catalog prefabs are
+            // also live Part objects, but they are not members of these holders and must never be
+            // assigned a pid or considered for mass restore.
+            TryAddBuildHolderParts(result, instanceIds);
+
+            // Flight parts are the Part objects owned by an instantiated Rocket. This excludes
+            // catalog/thumbnail prefabs while still finding rebuilt parts after launch or revert.
+            Type partType = FindType("SFS.Parts.Part");
+            if (partType != null)
+            {
+                try
+                {
+                    foreach (object part in UnityEngine.Object.FindObjectsOfType(partType))
+                    {
+                        if (!IsUsablePart(part))
+                            continue;
+
+                        object rocket = GetMemberValue(part.GetType(), part, "Rocket");
+                        if (IsAliveUnityObject(rocket))
+                            AddUniquePart(result, instanceIds, part);
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            return result.ToArray();
+        }
+
+        static void TryAddBuildHolderParts(List<object> result, HashSet<int> instanceIds)
+        {
+            Type buildManagerType = FindType("SFS.Builds.BuildManager");
+            if (buildManagerType == null)
+                return;
+
+            object manager = GetMemberValue(buildManagerType, null, "main");
+            if (!IsAliveUnityObject(manager))
+                return;
+
+            object buildGrid = GetMemberValue(manager.GetType(), manager, "buildGrid");
+            if (buildGrid != null)
+            {
+                AddGridParts(GetMemberValue(buildGrid.GetType(), buildGrid, "activeGrid"), result, instanceIds);
+                AddGridParts(GetMemberValue(buildGrid.GetType(), buildGrid, "inactiveGrid"), result, instanceIds);
+            }
+
+            object holdGrid = GetMemberValue(manager.GetType(), manager, "holdGrid");
+            object nestedHoldGrid = holdGrid == null ? null : GetMemberValue(holdGrid.GetType(), holdGrid, "holdGrid");
+            AddGridParts(nestedHoldGrid, result, instanceIds);
+        }
+
+        static void AddGridParts(object grid, List<object> result, HashSet<int> instanceIds)
+        {
+            if (grid == null)
+                return;
+
+            object holder = GetMemberValue(grid.GetType(), grid, "partsHolder");
+            if (holder == null)
+                return;
+
+            try
+            {
+                MethodInfo getArray = holder.GetType().GetMethod("GetArray", AllMembers, null, Type.EmptyTypes, null);
+                if (!(getArray?.Invoke(holder, null) is Array parts))
+                    return;
+
+                foreach (object part in parts)
+                    AddUniquePart(result, instanceIds, part);
+            }
+            catch
+            {
+            }
+        }
+
+        static void AddUniquePart(List<object> result, HashSet<int> instanceIds, object part)
+        {
+            if (!IsUsablePart(part) || !(part is UnityEngine.Object unityPart))
+                return;
+
+            int id = unityPart.GetInstanceID();
+            if (instanceIds.Add(id))
+                result.Add(part);
+        }
+
+        static bool IsAliveUnityObject(object value)
+        {
+            if (value == null)
+                return false;
+
+            if (value is UnityEngine.Object unityObject)
+                return unityObject != null;
+
+            return true;
         }
 
         static object FindSelectedPart()
@@ -1659,15 +1743,10 @@ namespace ReMass
 
         static void RefreshMass(object part)
         {
-            foreach (object target in GetMassTargets(part))
-            {
-                InvokeNoArg(target, "SyncVariables");
-                InvokeNoArg(target, "UpdateMass");
-                InvokeNoArg(target, "RecalculateMass");
-                InvokeNoArg(target, "Recalculate");
-                InvokeNoArg(target, "UpdateVariables");
-            }
-
+            // TrySetPartMassByDensity already recalculates MassModules. Calling every method
+            // containing "mass" on every component is unsafe for fixed-mass parts: their stock
+            // RecalculateMass path overwrites Float_Reference.OverWrite and restores the original
+            // mass. Only notify the craft calculators after the authoritative value was changed.
             MarkMassCalculatorsDirty();
         }
 
@@ -1688,36 +1767,6 @@ namespace ReMass
             catch
             {
             }
-        }
-
-        static bool SaveBuildPersistent()
-        {
-            Type buildStateType = FindType("SFS.Builds.BuildState");
-            if (buildStateType == null)
-                return false;
-
-            object buildState = GetMemberValue(buildStateType, null, "main");
-            if (buildState == null)
-                return false;
-
-            bool called = false;
-
-            try
-            {
-                MethodInfo updatePersistent = buildStateType.GetMethod("UpdatePersistent", AllMembers, null, new[] { typeof(bool) }, null);
-                if (updatePersistent != null)
-                {
-                    updatePersistent.Invoke(buildState, new object[] { false });
-                    Debug.Log("[ReMass] Queued BuildState.UpdatePersistent(false).");
-                    called = true;
-                }
-            }
-            catch (Exception ex)
-            {
-                Debug.Log("[ReMass] UpdatePersistent(false) failed: " + ex);
-            }
-
-            return called;
         }
 
         static void InvokeNoArg(object target, string name)

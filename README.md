@@ -1,4 +1,4 @@
-# ReMass v1.1.2
+# ReMass v1.1.4
 
 A Spaceflight Simulator(SFS) DLL mod that adds a small floating window for retuning the
 selected part's mass in the build scene.
@@ -56,6 +56,11 @@ ReMass writes the override as a PartId record:
 
 Records live in PartId's own file, `Mods/PartId/pid-records.tsv`. ReMass and PartId
 never modify your blueprint or save files.
+
+ReMass restores a recorded value once when SFS creates or rebuilds a runtime part.
+It does not call `BuildState.UpdatePersistent` or serialize the launch blueprint.
+Only parts placed in the build grids or owned by a spawned rocket are considered;
+part-pack catalog and thumbnail prefabs are excluded.
 
 ## Interface
 
